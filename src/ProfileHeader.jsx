@@ -1,10 +1,18 @@
-
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { supabase } from "./supabaseClient";
+import { enablePush, unsubscribeFromPush } from "./notifications";
+import { Capacitor } from "@capacitor/core";
+import { Browser } from "@capacitor/browser";
 
-export default function ProfileHeader({ 
-  viewMode, 
-  questionCards=[],
+const DEFAULT_NOTIFICATION_SETTINGS = {
+  newQuestion: false,
+  newAnswer: true,
+  archiveSync: false,
+};
+
+export default function ProfileHeader({
+  viewMode,
+  questionCards = [],
   profileImage,
   setProfileImage,
   totalLikeCount,
@@ -20,79 +28,82 @@ export default function ProfileHeader({
   routeUsername,
   setNickname,
   setProfileBio,
-    }) {
-
-
-const [editNickname, setEditNickname] = useState(
-  localStorage.getItem("editNickname") || "");
-const [bio, setBio] = useState(
-  localStorage.getItem("bio") || "");
-const [link1, setLink1] = useState(
-  localStorage.getItem("link1") || "");
-const [link2, setLink2] = useState(
-  localStorage.getItem("link2") || "");
-const [theme, setTheme] = useState("purple");
+  theme = "purple",
+  setTheme = () => { },
+  notificationSettings = DEFAULT_NOTIFICATION_SETTINGS,
+  setNotificationSettings = () => { },
+}) {
+  const [editNickname, setEditNickname] = useState(
+    localStorage.getItem("editNickname") || "",
+  );
+  const [bio, setBio] = useState(localStorage.getItem("bio") || "");
+  const [link1, setLink1] = useState(localStorage.getItem("link1") || "");
+  const [link2, setLink2] = useState(localStorage.getItem("link2") || "");
   const [saveStatus, setSaveStatus] = useState("idle");
-  const [didInitAutoSave, setDidInitAutoSave] = useState(false);
-  const [lastSavedSnapshot, setLastSavedSnapshot] = useState("");
+  const didInitAutoSaveRef = useRef(false);
+  const lastSavedSnapshotRef = useRef("");
   const [pendingOldAvatarUrl, setPendingOldAvatarUrl] = useState("");
   const [pendingOldBgUrl, setPendingOldBgUrl] = useState("");
-const parseKoreanDateString = (dateString) => {
-  if(!dateString) return null;
-  
-  const match = dateString.match(
-  /(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.\s*(오전|오후)\s*(\d{1,2}):(\d{2}):(\d{2})/);
+  const parseKoreanDateString = (dateString) => {
+    if (!dateString) return null;
 
-  if(!match) return null;
+    const match = dateString.match(
+      /(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.\s*(오전|오후)\s*(\d{1,2}):(\d{2}):(\d{2})/,
+    );
 
-  let [, year, month, day, ampm, hour, minute, second] = match;
+    if (!match) return null;
 
-  year = Number(year);
-  month = Number(month);
-  day = Number(day);
-  hour = Number(hour);
-  minute = Number(minute);
-  second = Number(second);
+    let [, year, month, day, ampm, hour, minute, second] = match;
 
-  if (ampm === "오후" && hour !== 12) hour += 12;
-  if (ampm === "오전" && hour === 12) hour = 0;
+    year = Number(year);
+    month = Number(month);
+    day = Number(day);
+    hour = Number(hour);
+    minute = Number(minute);
+    second = Number(second);
 
-  return new Date(year, month -1, day, hour, minute, second);
-};
+    if (ampm === "오후" && hour !== 12) hour += 12;
+    if (ampm === "오전" && hour === 12) hour = 0;
 
-
-
+    return new Date(year, month - 1, day, hour, minute, second);
+  };
 
   const [profilePageIndex, setProfilePageIndex] = useState(0);
 
   const [twitterId, setTwitterId] = useState(
-    localStorage.getItem("twitterId") || ""
+    localStorage.getItem("twitterId") || "",
   );
 
-  const [isXConnected, setIsXConnected]= useState(
-    localStorage.getItem("isXConnected") === "true"
+  const [isXConnected, setIsXConnected] = useState(
+    localStorage.getItem("isXConnected") === "true",
   );
   const [connectedXId, setConnectedXId] = useState(
-    localStorage.getItem("connectedXId") || ""
+    localStorage.getItem("connectedXId") || "",
   );
 
+  const fileToDataUrl = (file) =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
 
- const fileToDataUrl = (file) => 
-   new Promise((resolve, reject) => {
-   const reader = new FileReader();
-    reader.onloadend = () => resolve(reader.result);
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-   })
-
-
-
- const handleConnectX = () => {
-   window.location.href = "/auth/x/login";
+  const handleConnectX = async () => {
+    const loginUrl = "https://ask-me.fly.dev/auth/x/login?native=1";
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await Browser.open({ url: loginUrl });
+      } catch {
+        window.location.href = loginUrl;
+      }
+    } else {
+      window.location.href = "https://ask-me.fly.dev/auth/x/login";
+    }
   };
 
   async function saveProfileToDB() {
-    if (!routeUsername) return;
+    if (!routeUsername) return false;
 
     setSaveStatus("saving");
 
@@ -107,6 +118,7 @@ const parseKoreanDateString = (dateString) => {
           bio,
           avatarUrl: profileImage,
           bgUrl,
+          theme,
         }),
       });
 
@@ -123,21 +135,15 @@ const parseKoreanDateString = (dateString) => {
         console.error("profile save failed:", result);
         alert("프로필 저장 실패");
         setSaveStatus("error");
-        return;
+        return false;
       }
 
-      if (
-        pendingOldBgUrl &&
-        pendingOldBgUrl !== result.bgUrl
-      ) {
+      if (pendingOldBgUrl && pendingOldBgUrl !== result.bgUrl) {
         await removeImageFromStorage(pendingOldBgUrl, "profile-media");
         setPendingOldBgUrl("");
       }
 
-      if (
-        pendingOldAvatarUrl &&
-        pendingOldAvatarUrl !== result.avatarUrl
-      ) {
+      if (pendingOldAvatarUrl && pendingOldAvatarUrl !== result.avatarUrl) {
         await removeImageFromStorage(pendingOldAvatarUrl, "profile-media");
         setPendingOldAvatarUrl("");
       }
@@ -147,15 +153,16 @@ const parseKoreanDateString = (dateString) => {
       setProfileImage(result.avatarUrl || "");
       setBgUrl(result.bgUrl || "");
 
-  
       localStorage.setItem("editNickname", result.displayName || "");
       localStorage.setItem("bio", result.bio || "");
       localStorage.setItem("profileImage", result.avatarUrl || "");
       localStorage.setItem("bgUrl", result.bgUrl || "");
+      return true;
     } catch (error) {
       setSaveStatus("error");
       console.error("profile save error:", error);
       alert("프로필 저장 중 오류 발생");
+      return false;
     }
   }
 
@@ -172,7 +179,7 @@ const parseKoreanDateString = (dateString) => {
         upsert: false,
         contentType: file.type || undefined,
       });
-    
+
     if (uploadError) {
       throw uploadError;
     }
@@ -180,13 +187,13 @@ const parseKoreanDateString = (dateString) => {
     const { data } = supabase.storage
       .from("profile-media")
       .getPublicUrl(fileName);
-    
+
     return data.publicUrl;
   }
 
   function getStoragePathFromPublicUrl(url, bucketName = "profile-media") {
     if (!url) return "";
-    
+
     const marker = `/storage/v1/object/public/${bucketName}/`;
     const idx = url.indexOf(marker);
 
@@ -194,20 +201,21 @@ const parseKoreanDateString = (dateString) => {
     return url.slice(idx + marker.length);
   }
 
-  async function removeImageFromStorage(publicUrl, bucketName = "profile-media") {
+  async function removeImageFromStorage(
+    publicUrl,
+    bucketName = "profile-media",
+  ) {
     const filePath = getStoragePathFromPublicUrl(publicUrl, bucketName);
     if (!filePath) return;
 
     const { error } = await supabase.storage
       .from(bucketName)
       .remove([filePath]);
-    
+
     if (error) {
       console.error("storage remove error:", error);
     }
   }
-
-
 
   async function clearBackground() {
     const oldBgUrl = bgUrl || "";
@@ -248,7 +256,6 @@ const parseKoreanDateString = (dateString) => {
     }
   }
 
-
   function getProfileSnapshot() {
     return JSON.stringify({
       displayName: editNickname || "",
@@ -258,33 +265,36 @@ const parseKoreanDateString = (dateString) => {
     });
   }
 
-
-useEffect(() => {
-  localStorage.setItem("editNickname", editNickname);
-},[editNickname]);
-
-useEffect(() => {
-  localStorage.setItem("twitterId", twitterId);
-}, [twitterId]);
-
-useEffect(() => {
-  localStorage.setItem("bio", bio);
-}, [bio]);
-
-useEffect(() => {
-  localStorage.setItem("link1", link1);
-},[link1]);
-
-useEffect(() => {
-  localStorage.setItem("link2", link2);
-}, [link2]);
-
-useEffect(() => {
-  setEditNickname(nickname || "");
-},[nickname]);
+  useEffect(() => {
+    localStorage.setItem("editNickname", editNickname);
+  }, [editNickname]);
 
   useEffect(() => {
-    setBio(profileBio || "");
+    localStorage.setItem("twitterId", twitterId);
+  }, [twitterId]);
+
+  useEffect(() => {
+    localStorage.setItem("bio", bio);
+  }, [bio]);
+
+  useEffect(() => {
+    localStorage.setItem("link1", link1);
+  }, [link1]);
+
+  useEffect(() => {
+    localStorage.setItem("link2", link2);
+  }, [link2]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      setEditNickname(nickname || "");
+    });
+  }, [nickname]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      setBio(profileBio || "");
+    });
   }, [profileBio]);
 
   useEffect(() => {
@@ -292,282 +302,285 @@ useEffect(() => {
 
     const currentSnapshot = getProfileSnapshot();
 
-    if (!didInitAutoSave) {
-      setLastSavedSnapshot(currentSnapshot);
-      setDidInitAutoSave(true);
+    if (!didInitAutoSaveRef.current) {
+      lastSavedSnapshotRef.current = currentSnapshot;
+      didInitAutoSaveRef.current = true;
       return;
     }
 
-    if (currentSnapshot === lastSavedSnapshot) return;
+    if (currentSnapshot === lastSavedSnapshotRef.current) return;
 
     const timer = setTimeout(async () => {
-      await saveProfileToDB();
+      const didSave = await saveProfileToDB();
+      if (didSave) {
+        lastSavedSnapshotRef.current = currentSnapshot;
+      }
     }, 1000);
 
     return () => clearTimeout(timer);
-  }, [editNickname, bio, profileImage, bgUrl, viewMode, didInitAutoSave, lastSavedSnapshot]);
+  }, [
+    editNickname,
+    bio,
+    profileImage,
+    bgUrl,
+    viewMode,
+  ]);
 
+  return (
+    <section className="profile-public">
+      <div className="profile-page">
+        <div className="profile-header">
+          <div className="avatar-wrap">
+            <img
+              src={profileImage || "/images/default-avatar.png"}
+              alt="Profile"
+              className="profile-avatar"
+            />
 
+            {viewMode === "owner" && (
+              <>
+                <label htmlFor="profileAvatarInput" className="avatar-edit-btn">
+                  📸
+                </label>
 
-return(
+                <input
+                  id="profileAvatarInput"
+                  type="file"
+                  accept="image/*"
+                  style={{ display: "none" }}
+                  onChange={async (e) => {
+                    const file = e.target.files[0];
+                    if (!file) return;
+                    try {
+                      const oldAvatar = profileImage || "";
+                      const uploadedUrl = await uploadImageToStorage(
+                        file,
+                        "avatars",
+                      );
 
-<section className="profile-public">
-    
+                      setPendingOldAvatarUrl(oldAvatar);
+                      setProfileImage(uploadedUrl);
+                    } catch (error) {
+                      console.error("avatar upload error:", error);
+                      alert("프로필 이미지 업로드 실패");
+                    }
+                  }}
+                />
+              </>
+            )}
+          </div>
+        </div>
 
+        <div className="profile-main-info">
+          <div className="profile-field">
+            <span className="field-label">NICKNAME</span>
 
+            {viewMode === "owner" ? (
+              <input
+                className="inline-name-input"
+                value={editNickname}
+                onChange={(e) => setEditNickname(e.target.value)}
+                placeholder="닉네임"
+              />
+            ) : (
+              <span className="field-value">
+                {viewMode === "guest" ? nickname : editNickname}
+              </span>
+            )}
 
-  <div className="profile-page">
-    <div className="profile-header">
-     <div className="avatar-wrap">
-      <img src={profileImage || "/images/default-avatar.png"}
-        alt="Profile"
-        className="profile-avatar" />
+            <span className="last-answer-text">{recentAnswerText}</span>
+          </div>
+        </div>
+        <div className="profile-row">
+          <div className="account-connect-block">
+            <span className="field-label">ACCOUNT</span>
 
-   {viewMode === "owner" && (
-         <>
-      <label htmlFor="profileAvatarInput" className="avatar-edit-btn">
-               📸
-      </label>
+            {isXConnected ? (
+              <div className="connected-account-box">
+                <span className="connected-id">@{connectedXId}</span>
+                <span className="connected-badge">연동됨</span>
 
-       <input
-          id="profileAvatarInput"
-          type="file"
-          accept="image/*"
-          style={{display: "none"}}
-                onChange={async (e) => {
-                  const file = e.target.files[0];
-                  if (!file) return;
-                  try {
-                    const oldAvatar = profileImage || "";      
-                    const uploadedUrl = await uploadImageToStorage(file, "avatars");
-                    
-                    setPendingOldAvatarUrl(oldAvatar);          
-                    setProfileImage(uploadedUrl);        
-                  } catch (error) {          
-                    console.error("avatar upload error:", error);
-                    alert("프로필 이미지 업로드 실패");        
-                  }
-                }}/>
-         </>
-      )}
-  </div>
- </div>
+                <button
+                  type="button"
+                  className="x-disconnect-btn"
+                  onClick={async () => {
+                    try {
+                      await fetch("/auth/x/logout", {
+                        method: "POST",
+                        credentials: "include",
+                      });
+                    } catch (error) {
+                      console.error("x logout error:", error);
+                    }
 
- <div className="profile-main-info">
+                    setIsXConnected(false);
+                    setConnectedXId("");
+                    localStorage.removeItem("isXConnected");
+                    localStorage.removeItem("connectedXId");
+                    localStorage.removeItem("connectedXUserId");
+                    localStorage.removeItem("twitterId");
 
-    <div className="profile-field">
-      <span className="field-label">NICKNAME</span>
+                    window.location.reload();
+                  }}
+                >
+                  해제
+                </button>
+              </div>
+            ) : (
+              <div className="x-connect-row">
+                <button
+                  type="button"
+                  className="x-connect-btn"
+                  onClick={handleConnectX}
+                >
+                  트위터 연동
+                </button>
 
-      {viewMode === "owner" ? (
-        <input
-        className="inline-name-input"
-        value={editNickname}
-        onChange={(e) => setEditNickname(e.target.value)}
-        placeholder="닉네임" />
-      ):(
-      <span className="field-value">
-      {viewMode === "guest" ? nickname : editNickname}      
-      </span>
-      )}
+                <span className="x-connect-status">미연동</span>
+              </div>
+            )}
+          </div>
+        </div>
 
-
-    <span className="last-answer-text">
-      {recentAnswerText}
-    </span>
-   </div>
-  </div>
-  <div className="profile-row">
-    <div className="account-connect-block">
-      <span className="field-label">ACCOUNT</span>
-
-      
-          {isXConnected ? (
-            <div className="connected-account-box">
-              <span className="connected-id">@{connectedXId}</span>
-              <span className="connected-badge">연동됨</span>
-
-              <button
-                type="button"
-                className="x-disconnect-btn"
-                onClick={() => {
-                  setIsXConnected(false);
-                  setConnectedXId("");
-                  localStorage.removeItem("isXConnected");
-                  localStorage.removeItem("connectedXId");
-                  localStorage.removeItem("connectedXUserId");
-                  localStorage.removeItem("twitterId");
-                }}
-              >
-                해제
-              </button>
-            </div>
+        <div className="profile-bio">
+          <p className="bio-text">Who am I</p>
+          {viewMode === "owner" ? (
+            <textarea
+              className="profile-bio-input"
+              value={bio}
+              onChange={(e) => setBio(e.target.value)}
+              placeholder="당신이 누군지 궁금해요"
+            />
           ) : (
-            <div className="x-connect-row">
-              <button
-                type="button"
-                className="x-connect-btn"
-                onClick={handleConnectX}>
-                트위터 연동
-              </button>
-        
-              <span className="x-connect-status">미연동</span>
+            <div className="profile-bio-view">
+              <p>{profileBio || "상태 메시지 없음"}</p>
             </div>
           )}
-     </div>
-    </div>
-      
+        </div>
 
+        <div className="profile-links">
+          <div className="profile-link-row">
+            <span className="field-label">LINK 1</span>
+            {viewMode === "owner" ? (
+              <input
+                className="inline-link-input"
+                value={link1}
+                onChange={(e) => setLink1(e.target.value)}
+                placeholder="링크를 추가하세요."
+              />
+            ) : link1 ? (
+              <a
+                href={link1}
+                target="_blank"
+                rel="noreferrer"
+                className="field-link"
+              >
+                {link1}
+              </a>
+            ) : (
+              <span className="field-value empty">
+                {link1 || "링크를 추가해보세요."}
+              </span>
+            )}
+          </div>
 
+          <div className="profile-link-row">
+            <span className="field-label">LINK 2</span>
+            {viewMode === "owner" ? (
+              <input
+                className="inline-link-input"
+                value={link2}
+                onChange={(e) => setLink2(e.target.value)}
+                placeholder="링크를 추가하세요."
+              />
+            ) : link2 ? (
+              <a
+                href={link2}
+                target="_blank"
+                rel="noreferrer"
+                className="field-link"
+              >
+                {link2}
+              </a>
+            ) : (
+              <span className="field-value empty">
+                {link2 || "링크를 추가하세요."}
+              </span>
+            )}
+          </div>
+        </div>
 
- <div className="profile-bio"> 
-  <p className="bio-text">Who am I</p>
-  {viewMode === "owner" ? (
-    <textarea
-    className="profile-bio-input"
-    value={bio}
-    onChange={(e) => setBio(e.target.value)}
-    placeholder="당신이 누군지 궁금해요" />
-  ):(
-  <div className="profile-bio-view">
-  <p>{profileBio || "상태 메시지 없음"}</p>
-  </div>
-  )}
- </div>
-
- <div className="profile-links">
-   <div className="profile-link-row">
-    <span className="field-label">LINK 1</span>
-    {viewMode === "owner" ? (
-      <input
-      className="inline-link-input"
-      value={link1}
-      onChange={(e) => setLink1(e.target.value)}
-      placeholder="링크를 추가하세요." />
-    ):link1 ? (
-      <a href={link1} target="_blank" rel="noreferrer" className="field-link">
-        {link1}
-      </a>
-    ):(
-    <span className="field-value empty">{link1 || "링크를 추가해보세요."}</span>
-    )}
-   </div>
-
-     <div className="profile-link-row">
-      <span className="field-label">LINK 2</span>
-      {viewMode === "owner" ? (
-      <input
-      className="inline-link-input"
-      value={link2}
-      onChange={(e) => setLink2(e.target.value)}
-      placeholder="링크를 추가하세요." />
-      ):link2 ? (
-      <a href={link2} target="_blank" rel="noreferrer" className="field-link">
-      {link2}
-      </a>
-      ):(
-      <span className="field-value empty">{link2 || "링크를 추가하세요."}</span>
-      )}
-     </div>
- </div>
-
-
-
- <span className="profile-stats-text">
-            <span className="total-stats">총 {totalCards}건 </span>
-            <span>
+        <span className="profile-stats-text">
+          <span className="total-stats">총 {totalCards}건 </span>
+          <span>
             답변 완료 {answeredCount}
             {" · "}
             비공개 {privateQuestionCount}
             {" · "}
             미답변 {unansweredCount}
             {" · "}
-              좋아요 수 {totalLikeCount}
-              </span>
+            좋아요 수 {totalLikeCount}
           </span>
- 
-
-
-</div>
-
-
-
-
-  
-
-    {viewMode === "owner" && (
-
- <section className="profile-admin">
-  <h3 className="setting" >Setting</h3>
-
-   <h4 className="theme-select">Theme</h4>
-   <select value={theme} onChange={(e) => setTheme(e.target.value)}>
-    <option value="purple">Purple</option>
-    <option value="blue">Blue</option>
-    <option value="green">Green</option>
-    <option value="yellow">Yellow</option>
-    <option value="pink">Pink</option>
-    <option value="custom">사용자 지정</option>
-   </select>
-
-
- <div className="admin-card">
-    <h4 className="background-select-text">Background</h4>
-
-    <div className="background-actions">
-    <label htmlFor="backgroundImageInput" className="background-select-btn">
-      배경 선택
-    </label>
-
-    <input
-      id="backgroundImageInput"
-      type="file"
-      accept="image/*"
-      style={{ display: "none" }}
-      onChange={async (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-    
-        try {
-          const oldBg = bgUrl;
-          const uploadedUrl = await uploadImageToStorage(file, "backgrounds");
-
-          setPendingOldBgUrl(oldBg);
-          setBgUrl(uploadedUrl);
-        } catch (error) {
-          console.error("background upload error:", error);
-          alert("배경사진 업로드 실패");
-        }
-      }}
-      />
-
-
-    <button
-              type="button"
-              className="background-clear-btn"
-              onClick={ clearBackground }>
-    초기화
-    </button>
-
-
-  
-
-
-        </div>
+        </span>
       </div>
 
-  </section>
-          
-  )}
+      {viewMode === "owner" && (
+        <section className="profile-admin">
+          <h3 className="setting">Setting</h3>
 
+          <h4 className="theme-select">Theme</h4>
+          <select value={theme} onChange={(e) => setTheme(e.target.value)}>
+            <option value="purple">Purple</option>
+            <option value="blue">Blue</option>
+            <option value="green">Green</option>
+            <option value="yellow">Yellow</option>
+            <option value="pink">Pink</option>
+          </select>
 
+          <div className="background-actions">
+            <label
+              htmlFor="backgroundImageInput"
+              className="background-select-btn"
+            >
+              배경 선택
+            </label>
 
+            <input
+              id="backgroundImageInput"
+              type="file"
+              accept="image/*"
+              style={{ display: "none" }}
+              onChange={async (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
 
+                try {
+                  const oldBg = bgUrl;
+                  const uploadedUrl = await uploadImageToStorage(
+                    file,
+                    "backgrounds",
+                  );
 
+                  setPendingOldBgUrl(oldBg);
+                  setBgUrl(uploadedUrl);
+                } catch (error) {
+                  console.error("background upload error:", error);
+                  alert("배경사진 업로드 실패");
+                }
+              }}
+            />
 
+            <button
+              type="button"
+              className="background-clear-btn"
+              onClick={clearBackground}
+            >
+              초기화
+            </button>
+          </div>
 
-  
- </section>
- );
-
+        </section>
+      )}
+    </section>
+  );
 }
-
