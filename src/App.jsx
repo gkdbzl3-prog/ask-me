@@ -1096,7 +1096,8 @@ function App() {
 
 
     if (!res.ok) {
-      alert(data.message || "아카이브 동기화 실패");
+      const detail = data.error ? JSON.stringify(data.error) : "";
+      alert((data.message || "아카이브 동기화 실패") + (detail ? "\n\n" + detail : ""));
       return;
     }
 
